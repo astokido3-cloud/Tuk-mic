@@ -1,11 +1,21 @@
 """Tuk Mic native desktop frontend."""
 import sys
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
-)
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import (
+        QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+        QPushButton, QVBoxLayout, QWidget,
+    )
+except ModuleNotFoundError as error:
+    if error.name and error.name.startswith("PySide6"):
+        raise SystemExit(
+            "Tuk Mic's native desktop UI needs PySide6. In the project folder run:\n"
+            "  /usr/bin/python -m venv .venv\n"
+            "  .venv/bin/python -m pip install -r requirements.txt\n"
+            "  .venv/bin/python frontend.py"
+        ) from None
+    raise
 
 
 STYLE = """
