@@ -29,3 +29,5 @@ py -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 .venv\Scripts\python.exe frontend.py
 ```
+#about
+Tuk Mic is designed to deliver clear, uninterrupted audio wherever you work or create. Equipped with built-in voice cancellation, it actively filters out background distractions so your voice comes through crisp and natural during calls, recordings, or streams. Built for seamless versatility, Tuk Mic offers effortless plug-and-play compatibility across Windows, Linux, and mobile phones—allowing you to switch between your desktop setup and on-the-go recording without needing extra adapters or complex configurations.
