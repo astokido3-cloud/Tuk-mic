@@ -1,59 +1,277 @@
-"""Tuk Mic browser frontend. Run with: python frontend.py"""
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import threading
-import webbrowser
+"""Tuk Mic native desktop frontend."""
+import sys
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import (
+        QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+        QPushButton, QVBoxLayout, QWidget,
+    )
+except ModuleNotFoundError as error:
+    if error.name and error.name.startswith("PySide6"):
+        raise SystemExit(
+            "Tuk Mic's native desktop UI needs PySide6. In the project folder run:\n"
+            "  /usr/bin/python -m venv .venv\n"
+            "  .venv/bin/python -m pip install -r requirements.txt\n"
+            "  .venv/bin/python frontend.py"
+        ) from None
+    raise
 
-PAGE = r'''<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101927"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#101927"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg"><title>Tuk Mic — Phone microphone for PC</title>
-<style>
-:root{color-scheme:dark;--bg:#09111a;--panel:rgba(21,34,47,.62);--line:rgba(190,222,255,.13);--text:#f1f7ff;--muted:#a2b1c2;--teal:#8be9e0;--tealbg:rgba(90,207,197,.13)}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 72% 6%,#174154 0,transparent 37%),radial-gradient(ellipse at 22% 88%,#33234d 0,transparent 36%),linear-gradient(135deg,#08111d,#101927 55%,#101321);background-attachment:fixed;color:var(--text);font:14px Inter,"Segoe UI",Arial,sans-serif;min-height:100vh}.app{display:flex;min-height:100vh}.side{width:220px;background:rgba(11,19,29,.58);backdrop-filter:blur(30px) saturate(150%);-webkit-backdrop-filter:blur(30px) saturate(150%);border-right:1px solid var(--line);padding:25px 12px;display:flex;flex-direction:column;flex-shrink:0}.brand{display:flex;align-items:center;gap:11px;padding:0 10px;margin-bottom:40px}.logo{width:36px;height:36px;border:1px solid #ffffff45;border-radius:12px;background:linear-gradient(145deg,#affff3,#5cbce8);box-shadow:0 5px 25px #67dfd74d;color:#071412;display:grid;place-items:center;font-size:21px}.brand strong{font-size:17px}.brand small{display:block;font-size:8px;letter-spacing:1px;color:var(--muted);margin-top:3px}.caption{font-size:9px;font-weight:700;letter-spacing:1px;color:#8c9bae;padding:0 10px 9px}.nav{border:1px solid transparent;background:transparent;color:#b8c5d5;text-align:left;padding:12px 13px;border-radius:10px;font-weight:600;font-size:13px;cursor:pointer;margin:2px 0;transition:background .2s,border-color .2s}.nav:hover{background:#ffffff0b}.nav.active{background:linear-gradient(120deg,#8be9e024,#8be9e00b);border-color:#8be9e027;color:var(--teal)}.foot{margin-top:auto;border-top:1px solid var(--line);padding:15px 5px 0;color:var(--muted);font-size:10px}.dot{display:inline-block;width:8px;height:8px;background:#edbd75;box-shadow:0 0 12px #edbd7580;border-radius:50%;margin-right:7px}.main{flex:1;min-width:0}.top{height:64px;display:flex;align-items:center;justify-content:space-between;padding:0 40px;color:var(--muted);font-size:11px}.install{display:none;margin-right:9px;border:1px solid #dcefff2a;border-radius:99px;padding:6px 10px;background:#ffffff0a;color:var(--text);font-size:10px;cursor:pointer}.preview{color:#f0d49e;background:#edbd7519;border:1px solid #edbd7533;border-radius:99px;padding:6px 10px;font-size:9px;font-weight:bold;letter-spacing:.5px}.content{max-width:1100px;margin:auto;padding:20px 40px 30px}.eyebrow{font-size:9px;color:var(--teal);font-weight:bold;letter-spacing:1.4px}.h1{font-size:clamp(24px,3vw,32px);margin:9px 0 6px;letter-spacing:-.5px}.sub{color:var(--muted);font-size:13px;line-height:1.5}.grid{display:grid;grid-template-columns:1.2fr .8fr;gap:20px;margin-top:27px}.card{position:relative;overflow:hidden;background:linear-gradient(145deg,rgba(255,255,255,.085),rgba(255,255,255,.025) 52%,rgba(107,180,213,.045)),var(--panel);backdrop-filter:blur(28px) saturate(155%);-webkit-backdrop-filter:blur(28px) saturate(155%);border:1px solid rgba(222,241,255,.16);border-top-color:rgba(255,255,255,.25);border-radius:19px;padding:21px;box-shadow:0 18px 55px #03091259,inset 0 1px 0 #ffffff13}.card:before{content:"";position:absolute;left:12%;top:0;width:50%;height:1px;background:linear-gradient(90deg,transparent,#e7ffff66,transparent);pointer-events:none}.card h2{font-size:16px;margin:0 0 6px}.hint{font-size:11px;color:var(--muted);margin:0 0 18px}.choices{display:flex;gap:10px;margin-bottom:18px}.choice{flex:1;cursor:pointer;border:1px solid rgba(220,239,255,.12);border-radius:13px;padding:12px;background:rgba(255,255,255,.035);color:var(--text);text-align:left;transition:all .2s}.choice:hover{background:#ffffff0c;border-color:#dcefff36;transform:translateY(-1px)}.choice.selected{background:linear-gradient(135deg,#8be9e022,#a7a0ff11);border-color:#8be9e080;box-shadow:inset 0 1px #ffffff14,0 6px 20px #73e7d011}.glyph{font-size:20px;color:var(--teal)}.choice b{display:block;font-size:12px;margin:5px 0 3px}.choice small{font-size:10px;color:var(--muted)}.rule{height:1px;background:linear-gradient(90deg,transparent,var(--line),transparent);margin:17px 0}.step{display:flex;gap:11px;align-items:flex-start;margin:14px 0}.num{width:25px;height:25px;flex:0 0 25px;border:1px solid #8be9e032;background:#8be9e011;border-radius:50%;display:grid;place-items:center;font-size:10px;color:var(--teal);font-weight:bold}.step b{font-size:11px}.step small{display:block;color:var(--muted);font-size:10px;margin-top:4px}.primary{width:100%;border:1px solid #ffffff65;border-radius:10px;background:linear-gradient(120deg,#a6f7ea,#7bd8e8);color:#092023;padding:13px;font-size:12px;font-weight:bold;cursor:pointer;margin-top:9px;box-shadow:0 7px 24px #67dedb25,inset 0 1px #ffffff9c;transition:all .2s}.primary:hover{filter:brightness(1.08);transform:translateY(-1px);box-shadow:0 10px 30px #67dedb35}.statusbox{display:flex;align-items:center;gap:11px;padding:13px;background:rgba(255,255,255,.045);border:1px solid rgba(220,239,255,.1);border-radius:13px;margin:20px 0}.warn{display:grid;place-items:center;background:#edbd7519;border:1px solid #edbd7529;color:#f0cb8e;width:34px;height:34px;border-radius:11px;font-size:17px}.statusbox b{font-size:11px}.statusbox small{display:block;color:var(--muted);font-size:10px;margin-top:4px}.level{display:flex;justify-content:space-between;color:var(--muted);font-weight:bold;font-size:9px;letter-spacing:.5px}.meter{height:7px;background:#ffffff0c;border:1px solid #ffffff0c;border-radius:8px;margin:10px 0 6px}.waiting{font-size:10px;color:#96a5b5}.details{font-size:11px}.detail{display:flex;justify-content:space-between;margin:13px 0}.detail span{color:var(--muted)}.detail b{color:#d4e2ed}.tip{font-size:10px;color:#91a0b1;margin-top:14px}.modal-bg{position:fixed;z-index:5;inset:0;background:#030812a8;backdrop-filter:blur(9px);display:grid;place-items:center;padding:20px}.modal{max-width:390px;background:linear-gradient(145deg,#ffffff12,#ffffff04),#172330;border:1px solid #e4f4ff26;border-radius:18px;padding:22px;box-shadow:0 25px 80px #0009,inset 0 1px #ffffff18}.modal h3{margin:0 0 10px}.modal p{font-size:12px;line-height:1.6;color:var(--muted);white-space:pre-line}.modal button{display:block;margin:20px 0 0 auto;border:1px solid #ffffff55;border-radius:8px;padding:9px 17px;background:linear-gradient(120deg,#a6f7ea,#7bd8e8);font-weight:bold;cursor:pointer}.hidden{display:none}@media(max-width:760px){.side{width:66px;padding:18px 7px}.brand{padding:0;justify-content:center}.brand .word,.caption,.nav .label,.foot .label{display:none}.nav{text-align:center;padding:12px 0}.content{padding:18px 20px}.top{padding:0 20px}.grid{grid-template-columns:1fr}.foot{text-align:center}.brand{margin-bottom:30px}}@media(max-width:430px){.side{width:52px}.content{padding:15px 13px}.top{padding:0 13px}.card{padding:17px}.h1{font-size:24px}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
-</style></head><body><div class="app"><aside class="side"><div class="brand"><div class="logo">♩</div><div class="word"><strong>tuk mic</strong><small>PHONE → PC AUDIO</small></div></div><div class="caption">WORKSPACE</div><button class="nav active" data-page="Microphone">◉ <span class="label">　Microphone</span></button><button class="nav" data-page="Devices">▣ <span class="label">　Devices</span></button><button class="nav" data-page="Settings">⚙ <span class="label">　Settings</span></button><div class="foot"><i class="dot"></i><span class="label">Audio service not connected</span></div></aside><main class="main"><header class="top"><span>Desktop app</span><span><button class="install" id="install">Install app</button><b class="preview">GLASS EDITION</b>　v0.2</span></header><section class="content"><div class="eyebrow">PHONE MICROPHONE</div><h1 class="h1">Your phone. Your PC. One mic.</h1><div class="sub">Turn your phone into a wireless microphone for calls, games, and recording.</div><div class="grid"><section class="card"><h2>Connect your phone</h2><p class="hint">Choose how your phone will send audio to this PC.</p><div class="choices"><button class="choice selected" data-method="Wi-Fi"><span class="glyph">⌁</span><b>Wi-Fi</b><small>Same network</small></button><button class="choice" data-method="USB"><span class="glyph">⌁</span><b>USB</b><small>Low latency</small></button></div><div class="rule"></div><div class="step"><span class="num">1</span><div><b>Open Tuk Mic on your phone</b><small>Install and launch the companion app.</small></div></div><div class="step"><span class="num">2</span><div><b>Connect to this computer</b><small>Pair over Wi-Fi or plug in a USB cable.</small></div></div><div class="step"><span class="num">3</span><div><b>Choose Tuk Mic as your input</b><small>Select it in your PC sound settings.</small></div></div><button class="primary" id="connect">Set up connection　→</button></section><section class="card"><h2>Microphone status</h2><p class="hint">Live input monitor</p><div class="statusbox"><div class="warn">!</div><div><b>Waiting for audio service</b><small>No phone connected</small></div></div><div class="level"><span>INPUT LEVEL</span><span>— dB</span></div><div class="meter"></div><div class="waiting">Waiting for a connection</div><div class="rule"></div><div class="caption" style="padding:0">CONNECTION</div><div class="details"><div class="detail"><span>Transport</span><b id="transport">Not selected</b></div><div class="detail"><span>Sample rate</span><b>—</b></div><div class="detail"><span>Latency</span><b>—</b></div></div></section></div><div class="tip">Tip: for best results, keep your phone and PC on the same Wi-Fi network.</div></section></main></div><div class="modal-bg hidden" id="modal"><div class="modal"><h3 id="modal-title"></h3><p id="modal-message"></p><button id="close">Got it</button></div></div><script>
-let method='Wi-Fi';document.querySelectorAll('.choice').forEach(b=>b.onclick=()=>{method=b.dataset.method;document.querySelectorAll('.choice').forEach(x=>x.classList.toggle('selected',x===b));document.getElementById('transport').textContent=method});const modal=document.getElementById('modal');function show(title,msg){document.getElementById('modal-title').textContent=title;document.getElementById('modal-message').textContent=msg;modal.classList.remove('hidden')}document.getElementById('connect').onclick=()=>show('Connection setup',method+' pairing needs the Tuk Mic phone app and the PC audio service.\n\nThose services are not included yet, so no microphone connection can start from this preview.');document.getElementById('close').onclick=()=>modal.classList.add('hidden');modal.onclick=e=>{if(e.target===modal)modal.classList.add('hidden')};document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x===b));if(b.dataset.page!=='Microphone')show(b.dataset.page+' settings','This section is ready for device and app settings.')});document.addEventListener('keydown',e=>{if(e.key==='Escape')modal.classList.add('hidden')});if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));let installPrompt;const installButton=document.getElementById('install');window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;installButton.style.display='inline-block'});installButton.onclick=async()=>{if(installPrompt){installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;installButton.style.display='none'}};
-</script></body></html>'''
+
+STYLE = """
+* { font-family: 'Segoe UI', 'Noto Sans', sans-serif; color: #f1f7ff; }
+QMainWindow, QWidget#root { background: #0b1420; }
+QWidget#sidebar { background: rgba(9, 17, 27, 235); border-right: 1px solid rgba(190,222,255,28); }
+QLabel#brand { font-size: 21px; font-weight: 700; }
+QLabel#eyebrow { color: #8be9e0; font-size: 10px; font-weight: 700; letter-spacing: 2px; }
+QLabel#muted { color: #a2b1c2; }
+QLabel#tiny { color: #a2b1c2; font-size: 10px; }
+QLabel#navCaption { color: #8092a5; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+QPushButton#nav { color: #b8c5d5; text-align: left; border: 1px solid transparent; border-radius: 10px; padding: 11px 12px; background: transparent; font-size: 12px; }
+QPushButton#nav:hover { background: rgba(255,255,255,12); }
+QPushButton#nav[active="true"] { color: #8be9e0; border-color: rgba(139,233,224,45); background: rgba(139,233,224,19); }
+QFrame#glass { background: rgba(31,48,64,196); border: 1px solid rgba(222,241,255,36); border-top-color: rgba(255,255,255,64); border-radius: 18px; }
+QFrame#subglass { background: rgba(255,255,255,10); border: 1px solid rgba(220,239,255,25); border-radius: 12px; }
+QLabel#cardTitle { font-size: 15px; font-weight: 700; }
+QPushButton#choice { text-align: left; background: rgba(255,255,255,10); border: 1px solid rgba(220,239,255,30); border-radius: 12px; padding: 12px; }
+QPushButton#choice:hover { background: rgba(255,255,255,20); }
+QPushButton#choice[selected="true"] { background: rgba(98,217,208,35); border: 1px solid #8be9e0; }
+QPushButton#primary { background: #92eadd; color: #092023; border: 1px solid rgba(255,255,255,120); border-radius: 10px; padding: 12px; font-weight: 700; }
+QPushButton#primary:hover { background: #b3f6ee; }
+QLabel#number { color: #8be9e0; background: rgba(139,233,224,18); border: 1px solid rgba(139,233,224,48); border-radius: 12px; padding: 5px; font-size: 10px; font-weight: 700; }
+QLabel#warning { color: #f0cb8e; background: rgba(237,189,117,23); border: 1px solid rgba(237,189,117,42); border-radius: 12px; padding: 8px; font-size: 17px; }
+"""
 
 
-MANIFEST = b'{"name":"Tuk Mic","short_name":"Tuk Mic","start_url":"/","display":"standalone","background_color":"#09111a","theme_color":"#101927","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}'
-ICON = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="30" fill="#101927"/><rect x="12" y="12" width="104" height="104" rx="25" fill="#8be9e0"/><path d="M64 30a13 13 0 0 0-13 13v25a13 13 0 0 0 26 0V43a13 13 0 0 0-13-13Zm-25 33a4 4 0 0 0-8 0 33 33 0 0 0 29 33v9h-9a4 4 0 0 0 0 8h26a4 4 0 0 0 0-8h-9v-9a33 33 0 0 0 29-33 4 4 0 0 0-8 0 25 25 0 0 1-50 0Z" fill="#101927"/></svg>'
-SERVICE_WORKER = b'const C="tuk-mic-v1";self.addEventListener("install",e=>e.waitUntil(caches.open(C).then(c=>c.addAll(["/","/manifest.webmanifest"])).then(()=>self.skipWaiting())));self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));self.addEventListener("fetch",e=>{if(e.request.method==="GET")e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request)))})'
+class TukMicWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Tuk Mic — Phone microphone for PC")
+        self.resize(1120, 760)
+        self.setMinimumSize(850, 620)
+        self.method = "Wi-Fi"
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        shell.addWidget(self.make_sidebar())
 
+        main = QWidget()
+        main_layout = QVBoxLayout(main)
+        main_layout.setContentsMargins(38, 22, 38, 28)
+        main_layout.setSpacing(18)
+        top = QHBoxLayout()
+        top.addWidget(self.muted("Tuk Mic desktop"))
+        top.addStretch()
+        badge = QLabel("DESKTOP APP  ·  v0.2")
+        badge.setStyleSheet("color:#f0d49e;background:rgba(237,189,117,22);border:1px solid rgba(237,189,117,38);border-radius:12px;padding:6px 11px;font-size:9px;font-weight:700")
+        top.addWidget(badge)
+        main_layout.addLayout(top)
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        routes = {
-            '/': ('text/html; charset=utf-8', PAGE.encode('utf-8')),
-            '/index.html': ('text/html; charset=utf-8', PAGE.encode('utf-8')),
-            '/manifest.webmanifest': ('application/manifest+json', MANIFEST),
-            '/icon.svg': ('image/svg+xml', ICON),
-            '/sw.js': ('application/javascript', SERVICE_WORKER),
-        }
-        route = routes.get(self.path)
-        if route is None:
-            self.send_error(404)
-            return
-        content_type, body = route
-        self.send_response(200)
-        self.send_header('Content-Type', content_type)
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
-        self.wfile.write(body)
+        main_layout.addWidget(self.eyebrow("PHONE MICROPHONE"))
+        heading = QLabel("Your phone. Your PC. One mic.")
+        heading.setStyleSheet("font-size:29px;font-weight:700")
+        main_layout.addWidget(heading)
+        intro = self.muted("Turn your phone into a wireless microphone for calls, games, and recording.")
+        main_layout.addWidget(intro)
 
-    def log_message(self, *_args):
-        pass
+        cards = QHBoxLayout()
+        cards.setSpacing(18)
+        cards.addWidget(self.connection_card(), 6)
+        cards.addWidget(self.status_card(), 4)
+        main_layout.addLayout(cards, 1)
+        main_layout.addWidget(self.tiny("Tip: for best results, keep your phone and PC on the same Wi-Fi network."))
+        shell.addWidget(main, 1)
+
+    def make_sidebar(self):
+        side = QWidget()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(210)
+        layout = QVBoxLayout(side)
+        layout.setContentsMargins(17, 25, 17, 19)
+        layout.setSpacing(8)
+        brand = QLabel("◉  tuk mic")
+        brand.setObjectName("brand")
+        brand.setStyleSheet("color:#8be9e0")
+        layout.addWidget(brand)
+        caption = QLabel("PHONE → PC AUDIO")
+        caption.setObjectName("tiny")
+        caption.setStyleSheet("letter-spacing:1px")
+        layout.addWidget(caption)
+        layout.addSpacing(35)
+        navcap = QLabel("WORKSPACE")
+        navcap.setObjectName("navCaption")
+        layout.addWidget(navcap)
+        for text in ("◉   Microphone", "▣   Devices", "⚙   Settings"):
+            button = QPushButton(text)
+            button.setObjectName("nav")
+            button.setProperty("active", text.endswith("Microphone"))
+            button.style().unpolish(button)
+            button.style().polish(button)
+            if not text.endswith("Microphone"):
+                button.clicked.connect(lambda _checked=False, name=text.split()[-1]: self.notice(
+                    name + " settings", "This section is ready for device and app settings."))
+            layout.addWidget(button)
+        layout.addStretch()
+        footer = QLabel("●  Audio service not connected")
+        footer.setObjectName("tiny")
+        footer.setStyleSheet("border-top:1px solid rgba(190,222,255,28);padding-top:14px")
+        layout.addWidget(footer)
+        return side
+
+    @staticmethod
+    def eyebrow(text):
+        label = QLabel(text)
+        label.setObjectName("eyebrow")
+        return label
+
+    @staticmethod
+    def muted(text):
+        label = QLabel(text)
+        label.setObjectName("muted")
+        return label
+
+    @staticmethod
+    def tiny(text):
+        label = QLabel(text)
+        label.setObjectName("tiny")
+        return label
+
+    @staticmethod
+    def card(title, subtitle):
+        card = QFrame()
+        card.setObjectName("glass")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(20, 19, 20, 20)
+        layout.setSpacing(12)
+        heading = QLabel(title)
+        heading.setObjectName("cardTitle")
+        layout.addWidget(heading)
+        sub = QLabel(subtitle)
+        sub.setObjectName("muted")
+        sub.setWordWrap(True)
+        layout.addWidget(sub)
+        return card, layout
+
+    def connection_card(self):
+        card, layout = self.card("Connect your phone", "Choose how your phone will send audio to this PC.")
+        options = QHBoxLayout()
+        options.setSpacing(9)
+        self.choice_buttons = {}
+        for method, symbol, detail in (("Wi-Fi", "⌁", "Same network"), ("USB", "↕", "Low latency")):
+            button = QPushButton(f"{symbol}\n{method}\n{detail}")
+            button.setObjectName("choice")
+            button.setProperty("selected", method == self.method)
+            button.clicked.connect(lambda _checked=False, m=method: self.select_method(m))
+            options.addWidget(button)
+            self.choice_buttons[method] = button
+        layout.addLayout(options)
+        layout.addWidget(self.separator())
+        for index, (title, detail) in enumerate((
+            ("Open Tuk Mic on your phone", "Install and launch the companion app."),
+            ("Connect to this computer", "Pair over Wi-Fi or plug in a USB cable."),
+            ("Choose Tuk Mic as your input", "Select it in your PC sound settings."),
+        ), 1):
+            row = QHBoxLayout()
+            number = QLabel(str(index))
+            number.setObjectName("number")
+            number.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            number.setFixedSize(27, 27)
+            row.addWidget(number, 0, Qt.AlignmentFlag.AlignTop)
+            copy = QVBoxLayout()
+            label = QLabel(title)
+            label.setStyleSheet("font-size:11px;font-weight:700")
+            copy.addWidget(label)
+            copy.addWidget(self.tiny(detail))
+            row.addLayout(copy, 1)
+            layout.addLayout(row)
+        connect = QPushButton("Set up connection   →")
+        connect.setObjectName("primary")
+        connect.clicked.connect(self.connect_phone)
+        layout.addStretch(1)
+        layout.addWidget(connect)
+        return card
+
+    def status_card(self):
+        card, layout = self.card("Microphone status", "Live input monitor")
+        status = QFrame()
+        status.setObjectName("subglass")
+        status_row = QHBoxLayout(status)
+        icon = QLabel("!")
+        icon.setObjectName("warning")
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        status_row.addWidget(icon)
+        status_copy = QVBoxLayout()
+        title = QLabel("Waiting for audio service")
+        title.setStyleSheet("font-size:11px;font-weight:700")
+        status_copy.addWidget(title)
+        status_copy.addWidget(self.tiny("No phone connected"))
+        status_row.addLayout(status_copy, 1)
+        layout.addWidget(status)
+
+        meter_heading = QHBoxLayout()
+        level = QLabel("INPUT LEVEL")
+        level.setObjectName("tiny")
+        level.setStyleSheet("font-weight:700;letter-spacing:1px")
+        meter_heading.addWidget(level)
+        meter_heading.addStretch()
+        meter_heading.addWidget(self.tiny("— dB"))
+        layout.addLayout(meter_heading)
+        track = QFrame()
+        track.setFixedHeight(7)
+        track.setStyleSheet("background:rgba(255,255,255,16);border:1px solid rgba(255,255,255,18);border-radius:4px")
+        layout.addWidget(track)
+        layout.addWidget(self.tiny("Waiting for a connection"))
+        layout.addWidget(self.separator())
+        layout.addWidget(self.eyebrow("CONNECTION"))
+        self.transport_value = QLabel("Not selected")
+        for name, value in (("Transport", self.transport_value), ("Sample rate", self.tiny("—")), ("Latency", self.tiny("—"))):
+            row = QHBoxLayout()
+            row.addWidget(self.muted(name))
+            row.addStretch()
+            value.setStyleSheet("font-size:11px;font-weight:700")
+            row.addWidget(value)
+            layout.addLayout(row)
+        layout.addStretch(1)
+        return card
+
+    @staticmethod
+    def separator():
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setStyleSheet("color:rgba(190,222,255,35)")
+        return line
+
+    def select_method(self, method):
+        self.method = method
+        self.transport_value.setText(method)
+        for name, button in self.choice_buttons.items():
+            button.setProperty("selected", name == method)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def connect_phone(self):
+        QMessageBox.information(
+            self, "Connection setup",
+            f"{self.method} pairing needs the Tuk Mic phone app and PC audio service.\n\n"
+            "The audio services are not included yet, so a microphone connection cannot start from this frontend.",
+        )
+
+    def notice(self, title, message):
+        QMessageBox.information(self, title, message)
 
 
 def main():
-    server = ThreadingHTTPServer(('127.0.0.1', 8765), Handler)
-    url = 'http://127.0.0.1:8765'
-    print(f'Tuk Mic frontend running at {url} (press Ctrl+C to stop)', flush=True)
-    threading.Timer(0.5, lambda: webbrowser.open(url)).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print('\nStopping Tuk Mic frontend.')
-    finally:
-        server.server_close()
+    app = QApplication(sys.argv)
+    app.setApplicationName("Tuk Mic")
+    app.setFont(QFont("Segoe UI", 10))
+    app.setStyleSheet(STYLE)
+    window = TukMicWindow()
+    window.show()
+    sys.exit(app.exec())
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
