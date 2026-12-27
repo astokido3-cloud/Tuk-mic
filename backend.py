@@ -1,127 +1,226 @@
-"""Local HTTP backend for receiving and managing microphone recordings.
-
-Run with ``uvicorn backend:app --reload``. Clients send the audio bytes as the
-request body to ``POST /recordings`` and may pass a filename query parameter.
-"""
-
+"""Lightweight local-network PCM receiver and Linux virtual-microphone bridge."""
 from __future__ import annotations
 
-import json
+import array
+import ctypes
+import ctypes.util
+import math
 import os
-import re
-import tempfile
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
-from uuid import uuid4
+import queue
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
 
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-
-
-DATA_DIR = Path(os.getenv("MIC_RECORDINGS_DIR", "recordings")).expanduser()
-MAX_UPLOAD_BYTES = int(os.getenv("MIC_MAX_UPLOAD_BYTES", str(100 * 1024 * 1024)))
-ALLOWED_EXTENSIONS = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".wav", ".webm"}
-SAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]+")
-
-app = FastAPI(title="Microphone Backend", version="1.0.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv("MIC_CORS_ORIGINS", "*").split(",")],
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type"],
-)
+PORT = 47832
+DISCOVERY_PORT = 47831
+SAMPLE_RATE = 48000
+CHANNELS = 1
+TOKEN_BYTES = 16
+HEADER_BYTES = TOKEN_BYTES + 4  # 16-byte pairing token, then a 32-bit sequence number.
 
 
-def _audio_path(recording_id: str) -> Path:
-    if not re.fullmatch(r"[0-9a-f]{32}", recording_id):
-        raise HTTPException(status_code=404, detail="Recording not found")
-    for extension in ALLOWED_EXTENSIONS:
-        path = DATA_DIR / f"{recording_id}{extension}"
-        if path.is_file():
-            return path
-    raise HTTPException(status_code=404, detail="Recording not found")
+class PulseOutput:
+    """Write PCM directly to a PipeWire/PulseAudio virtual sink."""
+
+    class SampleSpec(ctypes.Structure):
+        _fields_ = [("format", ctypes.c_int), ("rate", ctypes.c_uint), ("channels", ctypes.c_ubyte)]
+
+    def __init__(self, sink_name: str) -> None:
+        library = ctypes.util.find_library("pulse-simple")
+        if not library:
+            raise RuntimeError("libpulse-simple was not found. Install the PulseAudio client libraries.")
+        self.lib = ctypes.CDLL(library)
+        self.lib.pa_simple_new.restype = ctypes.c_void_p
+        self.lib.pa_simple_new.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+            ctypes.c_char_p, ctypes.POINTER(self.SampleSpec), ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+        ]
+        self.lib.pa_simple_write.restype = ctypes.c_int
+        self.lib.pa_simple_write.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int)]
+        self.lib.pa_simple_free.argtypes = [ctypes.c_void_p]
+        spec = self.SampleSpec(3, SAMPLE_RATE, CHANNELS)  # PulseAudio PA_SAMPLE_S16LE.
+        error = ctypes.c_int()
+        self.handle = self.lib.pa_simple_new(
+            None, b"Tuk Mic", 1, sink_name.encode(), b"Phone microphone",
+            ctypes.byref(spec), None, None, ctypes.byref(error),
+        )
+        if not self.handle:
+            raise RuntimeError(f"Could not open the virtual mic playback stream (PulseAudio error {error.value}).")
+
+    def write(self, frame: bytes) -> None:
+        data = ctypes.create_string_buffer(frame, len(frame))
+        error = ctypes.c_int()
+        if self.lib.pa_simple_write(self.handle, data, len(frame), ctypes.byref(error)) < 0:
+            raise RuntimeError(f"PulseAudio write failed (error {error.value}).")
+
+    def close(self) -> None:
+        if self.handle:
+            self.lib.pa_simple_free(self.handle)
+            self.handle = None
 
 
-def _metadata_path(recording_id: str) -> Path:
-    return DATA_DIR / f"{recording_id}.json"
+class PhoneMicReceiver:
+    """Receive authenticated 48 kHz PCM frames and expose them as the PC mic."""
 
+    def __init__(self, token: str, port: int = PORT) -> None:
+        self.token = bytes.fromhex(token)
+        if len(self.token) != TOKEN_BYTES:
+            raise ValueError("The Tuk Mic connection code must be 32 hexadecimal characters.")
+        self.port = port
+        self.running = False
+        self.sock: socket.socket | None = None
+        self.frames: queue.Queue[bytes] = queue.Queue(maxsize=30)
+        self.last_packet = 0.0
+        self.phone_ip = ""
+        self.level = 0
+        self.module_id: str | None = None
+        self.previous_source: str | None = None
+        self.output: PulseOutput | None = None
+        self.receiver_thread: threading.Thread | None = None
+        self.player_thread: threading.Thread | None = None
+        self.discovery_thread: threading.Thread | None = None
+        self._broadcast_socket: socket.socket | None = None
+        self.error = ""
+        self._lock = threading.Lock()
+        self.sink_name = f"tukmic_{os.getpid()}_{secrets.token_hex(3)}"
 
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+    @staticmethod
+    def _run(args: list[str], check: bool = True) -> str:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=4)
+        if check and result.returncode:
+            raise RuntimeError(result.stderr.strip() or f"Command failed: {args[0]}")
+        return result.stdout.strip()
 
-
-@app.post("/recordings", status_code=201)
-async def create_recording(request: Request, filename: str = "recording.webm") -> dict[str, Any]:
-    """Save raw audio bytes from a microphone client.
-
-    Example: ``curl -X POST --data-binary @clip.webm \
-      'http://localhost:8000/recordings?filename=clip.webm'``
-    """
-    original_name = Path(filename).name
-    extension = Path(original_name).suffix.lower()
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=415, detail="Unsupported audio type")
-
-    announced_size = request.headers.get("content-length")
-    if announced_size and int(announced_size) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Recording is too large")
-
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    recording_id = uuid4().hex
-    final_path = DATA_DIR / f"{recording_id}{extension}"
-    bytes_written = 0
-    temp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=DATA_DIR, prefix=".upload-", delete=False) as output:
-            temp_path = Path(output.name)
-            async for chunk in request.stream():
-                bytes_written += len(chunk)
-                if bytes_written > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="Recording is too large")
-                output.write(chunk)
-        if bytes_written == 0:
-            raise HTTPException(status_code=400, detail="Audio body is empty")
-        os.replace(temp_path, final_path)
-        metadata = {
-            "id": recording_id,
-            "filename": SAFE_FILENAME.sub("_", original_name) or f"recording{extension}",
-            "content_type": request.headers.get("content-type", "application/octet-stream"),
-            "size_bytes": bytes_written,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
-        _metadata_path(recording_id).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-        return metadata
-    except Exception:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-        final_path.unlink(missing_ok=True)
-        raise
-
-
-@app.get("/recordings")
-async def list_recordings() -> list[dict[str, Any]]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    recordings: list[dict[str, Any]] = []
-    for metadata_file in DATA_DIR.glob("*.json"):
+    def start(self) -> None:
+        if not shutil.which("pactl"):
+            raise RuntimeError("pactl was not found. Tuk Mic needs PipeWire/PulseAudio with pactl installed.")
+        if self.running:
+            return
         try:
-            recordings.append(json.loads(metadata_file.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError):
-            continue
-    return sorted(recordings, key=lambda item: item.get("created_at", ""), reverse=True)
+            self.previous_source = self._run(["pactl", "get-default-source"])
+            self.module_id = self._run([
+                "pactl", "load-module", "module-null-sink",
+                f"sink_name={self.sink_name}",
+                "sink_properties=device.description=Tuk_Mic_Phone",
+            ])
+            self._run(["pactl", "set-default-source", self.sink_name + ".monitor"])
+            self.output = PulseOutput(self.sink_name)
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(("0.0.0.0", self.port))
+            self.sock.settimeout(0.2)
+            self.running = True
+            self.receiver_thread = threading.Thread(target=self._receive, daemon=True, name="tuk-mic-udp")
+            self.player_thread = threading.Thread(target=self._play, daemon=True, name="tuk-mic-audio")
+            self.discovery_thread = threading.Thread(target=self._announce, daemon=True, name="tuk-mic-discovery")
+            self.receiver_thread.start()
+            self.player_thread.start()
+            self.discovery_thread.start()
+        except Exception:
+            self._cleanup_audio()
+            raise
+
+    def _receive(self) -> None:
+        while self.running:
+            try:
+                packet, address = self.sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if len(packet) <= HEADER_BYTES or packet[:TOKEN_BYTES] != self.token:
+                continue
+            frame = packet[HEADER_BYTES:]
+            if len(frame) % 2:
+                continue
+            try:
+                self.frames.put_nowait(frame)
+            except queue.Full:
+                try:
+                    self.frames.get_nowait()
+                    self.frames.put_nowait(frame)
+                except (queue.Empty, queue.Full):
+                    pass
+            samples = array.array("h")
+            samples.frombytes(frame)
+            if samples:
+                rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
+                with self._lock:
+                    self.last_packet = time.monotonic()
+                    self.phone_ip = address[0]
+                    self.level = min(100, int(rms * 100 / 12000))
+
+    def _announce(self) -> None:
+        self._broadcast_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._broadcast_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        message = f"TUKMIC1:{self.token.hex()}:{self.port}".encode("ascii")
+        while self.running:
+            try:
+                self._broadcast_socket.sendto(message, ("255.255.255.255", DISCOVERY_PORT))
+            except OSError:
+                if self.running:
+                    self.error = "Could not announce Tuk Mic on the local Wi-Fi. Check the firewall."
+                break
+            time.sleep(1)
+
+    def _play(self) -> None:
+        while self.running:
+            try:
+                frame = self.frames.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                self.output.write(frame)
+            except Exception as error:
+                self.error = str(error)
+                self.running = False
+                break
+
+    def status(self) -> tuple[bool, str, int, str]:
+        with self._lock:
+            connected = self.running and time.monotonic() - self.last_packet < 1.5
+            return connected, self.phone_ip, self.level, self.error
+
+    def stop(self) -> None:
+        self.running = False
+        if self.sock:
+            self.sock.close()
+            self.sock = None
+        if self._broadcast_socket:
+            self._broadcast_socket.close()
+            self._broadcast_socket = None
+        for thread in (self.receiver_thread, self.player_thread):
+            if thread and thread.is_alive():
+                thread.join(timeout=0.5)
+        self._cleanup_audio()
+
+    def _cleanup_audio(self) -> None:
+        if self.output:
+            self.output.close()
+            self.output = None
+        if self.previous_source and self.previous_source != self.sink_name + ".monitor":
+            try:
+                current = self._run(["pactl", "get-default-source"], check=False)
+                if current == self.sink_name + ".monitor":
+                    self._run(["pactl", "set-default-source", self.previous_source], check=False)
+            except Exception:
+                pass
+        if self.module_id:
+            try:
+                self._run(["pactl", "unload-module", self.module_id], check=False)
+            except Exception:
+                pass
+            self.module_id = None
 
 
-@app.get("/recordings/{recording_id}")
-async def get_recording(recording_id: str) -> FileResponse:
-    path = _audio_path(recording_id)
-    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
-
-
-@app.delete("/recordings/{recording_id}", status_code=204)
-async def delete_recording(recording_id: str) -> Response:
-    path = _audio_path(recording_id)
-    path.unlink()
-    _metadata_path(recording_id).unlink(missing_ok=True)
-    return Response(status_code=204)
+def local_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
